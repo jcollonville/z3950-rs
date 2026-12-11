@@ -57,14 +57,14 @@ enum VerbosityLevel {
 }
 
 impl VerbosityLevel {
-    fn to_filter(&self) -> String {
+    fn to_filter(self) -> String {
         match self {
             VerbosityLevel::Off => "off".to_string(),
             VerbosityLevel::Error => "error".to_string(),
             VerbosityLevel::Warn => "warn".to_string(),
             VerbosityLevel::Info => "info".to_string(),
-            VerbosityLevel::Debug => format!("z3950_rs=debug"),
-            VerbosityLevel::Trace => format!("z3950_rs=trace"),
+            VerbosityLevel::Debug => "z3950_rs=debug".to_string(),
+            VerbosityLevel::Trace => "z3950_rs=trace".to_string(),
         }
     }
 }
@@ -281,7 +281,7 @@ async fn execute_command(state: &mut SessionState, line: &str) -> z3950_rs::Resu
 
             let client = state.client.as_mut().unwrap();
             let raw = client.present_raw(start, count).await?;
-            let reader = marc_rs::MarcReader::from_bytes(raw).unwrap();
+            let reader = marc_rs::MarcReader::from_bytes(raw).map_err(|e| z3950_rs::Error::Marc(e.to_string()))?;
 
             match state.format {
                 OutputFormat::Text => {
@@ -293,8 +293,8 @@ async fn execute_command(state: &mut SessionState, line: &str) -> z3950_rs::Resu
                 }
                 OutputFormat::Json => {
                     let records = reader.into_records().map_err(|e| z3950_rs::Error::Marc(e.to_string()))?;
-
-                    println!("{}", serde_json::to_string_pretty(&records).unwrap());
+                    let json = serde_json::to_string_pretty(&records).map_err(|e| z3950_rs::Error::Marc(format!("failed to serialize records to JSON: {e}")))?;
+                    println!("{json}");
                 }
             }
             Ok(false)

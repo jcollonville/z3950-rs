@@ -7,7 +7,7 @@ use crate::pdu::{
     DuplicateDetectionResponse, DuplicateDetectionStatus, ExtendedServicesFunction, ExtendedServicesResponse, ExtendedServicesStatus, External, ListEntries, ResourceReport, ResourceReportResponse,
     ResourceReportStatus, ScanResponse, ScanStatus, SearchResponse, SortKeySpec, SortResponse, SortStatus, TriggerRequestedAction, WaitAction,
 };
-use crate::Query;
+use crate::query_languages::IntoQuery;
 use rasn::types::ObjectIdentifier;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -44,6 +44,9 @@ impl Client {
 
         let r = read_pdu::<crate::pdu::InitResponse>(&mut stream).await?;
         trace!(?r, "Init response received");
+        if !r.result {
+            return Err(Error::Protocol("Init rejected by target (initResponse.result = false)".into()));
+        }
         debug!("Init handshake completed successfully");
 
         Ok(Self {
@@ -66,10 +69,10 @@ impl Client {
     }
 
     /// Executes a Type-1 (RPN) search against the given databases.
-    pub async fn search<T: Into<Query>>(&mut self, databases: &[&str], query: T) -> Result<SearchResponse> {
+    pub async fn search<T: IntoQuery>(&mut self, databases: &[&str], query: T) -> Result<SearchResponse> {
         self.check_not_closed()?;
         let dbs: Vec<String> = databases.iter().map(|s| s.to_string()).collect();
-        let query_obj = query.into();
+        let query_obj = query.into_query()?;
         debug!(databases = ?dbs, result_set = %self.result_set, "Executing search");
         trace!(?query_obj, "Search query details");
 
@@ -149,16 +152,16 @@ impl Client {
     /// # Arguments
     /// * `databases` - Database names to scan
     /// * `term` - Starting term for the scan
-    /// * `attribute_type` - BIB-1 attribute type (e.g., 4 for title, 1 for author)
+    /// * `use_attribute` - BIB-1 *Use* attribute value (e.g., 4 for title, 1003 for author)
     /// * `count` - Number of terms to retrieve
     /// * `preferred_position` - Preferred position of the starting term in results
-    pub async fn scan(&mut self, databases: &[&str], term: &str, attribute_type: i64, count: i64, preferred_position: Option<i64>) -> Result<ScanResponse> {
+    pub async fn scan(&mut self, databases: &[&str], term: &str, use_attribute: i64, count: i64, preferred_position: Option<i64>) -> Result<ScanResponse> {
         self.check_not_closed()?;
         let dbs: Vec<String> = databases.iter().map(|s| s.to_string()).collect();
-        debug!(databases = ?dbs, term, attribute_type, count, "Scanning index");
+        debug!(databases = ?dbs, term, use_attribute, count, "Scanning index");
         trace!(preferred_position, "Scan parameters");
 
-        let req = make_scan_request(&dbs, term, attribute_type, None, count, preferred_position)?;
+        let req = make_scan_request(&dbs, term, use_attribute, None, count, preferred_position)?;
         send_pdu(&mut self.stream, &Apdu::ScanRequest(req)).await?;
         debug!("Scan request sent");
 
@@ -415,11 +418,9 @@ async fn read_pdu<T: rasn::AsnType + rasn::Decode + std::fmt::Debug>(stream: &mu
         }
         Err(e) => {
             // try to decode as Apdu to check if it's a Close
-            if let Ok(apdu) = rasn::ber::decode::<Apdu>(&frame).map_err(|e| Error::BerDecode(e.to_string())) {
-                if let Apdu::Close(close) = apdu {
-                    debug!("Received Close PDU");
-                    return Err(Error::Protocol(format!("Close: reason={:?}, diagnostic={:?}", close.close_reason, close.diagnostic_information)));
-                }
+            if let Ok(Apdu::Close(close)) = rasn::ber::decode::<Apdu>(&frame) {
+                debug!("Received Close PDU");
+                return Err(Error::Protocol(format!("Close: reason={:?}, diagnostic={:?}", close.close_reason, close.diagnostic_information)));
             }
             trace!(error = %e, "Failed to decode PDU");
             Err(e)
@@ -431,7 +432,8 @@ async fn read_pdu<T: rasn::AsnType + rasn::Decode + std::fmt::Debug>(stream: &mu
 /// Handles both definite and indefinite length encodings.
 async fn read_ber_frame(stream: &mut TcpStream) -> Result<Vec<u8>> {
     // Defensive cap to avoid allocating unbounded memory from potentially hostile inputs.
-    const MAX_FRAME_SIZE: usize = 16 * 1024 * 1024; // 16 MiB
+    // Kept in sync with the preferred message size advertised in the Init request.
+    const MAX_FRAME_SIZE: usize = crate::pdu::PREFERRED_MESSAGE_SIZE as usize;
     let mut buffer = Vec::new();
 
     // 1. Read the tag (identifier octets)
@@ -446,6 +448,9 @@ async fn read_ber_frame(stream: &mut TcpStream) -> Result<Vec<u8>> {
         loop {
             let b = read_byte(stream).await?;
             buffer.push(b);
+            if buffer.len() > MAX_FRAME_SIZE {
+                return Err(Error::FrameTooLarge { max: MAX_FRAME_SIZE });
+            }
             // Last octet has bit 8 = 0
             if (b & 0x80) == 0 {
                 break;
@@ -534,6 +539,9 @@ async fn read_indefinite_contents(stream: &mut TcpStream, buffer: &mut Vec<u8>, 
             } else if (second & 0x80) != 0 {
                 // Long form length
                 let num_len_octets = (second & 0x7F) as usize;
+                if num_len_octets == 0 || num_len_octets > 8 {
+                    return Err(Error::BerDecode(format!("Invalid BER length: {} octets", num_len_octets)));
+                }
                 let mut length: usize = 0;
                 for _ in 0..num_len_octets {
                     let b = read_byte(stream).await?;
@@ -566,6 +574,9 @@ async fn read_indefinite_contents(stream: &mut TcpStream, buffer: &mut Vec<u8>, 
             loop {
                 let b = read_byte(stream).await?;
                 buffer.push(b);
+                if buffer.len() > max_frame_size {
+                    return Err(Error::FrameTooLarge { max: max_frame_size });
+                }
                 if (b & 0x80) == 0 {
                     break;
                 }
@@ -582,6 +593,9 @@ async fn read_indefinite_contents(stream: &mut TcpStream, buffer: &mut Vec<u8>, 
         } else if (len_byte & 0x80) != 0 {
             // Long form
             let num_len_octets = (len_byte & 0x7F) as usize;
+            if num_len_octets == 0 || num_len_octets > 8 {
+                return Err(Error::BerDecode(format!("Invalid BER length: {} octets", num_len_octets)));
+            }
             let mut length: usize = 0;
             for _ in 0..num_len_octets {
                 let b = read_byte(stream).await?;

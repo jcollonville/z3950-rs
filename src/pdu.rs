@@ -3,6 +3,11 @@ use rasn::{AsnType, Decode, Decoder, Encode, Encoder};
 
 use crate::error::{Error, Result};
 
+/// Maximum PDU size (in bytes) this client is prepared to receive. Advertised
+/// in the Init request and used as the frame reader's defensive upper bound so
+/// that the two stay consistent.
+pub const PREFERRED_MESSAGE_SIZE: i64 = 16 * 1024 * 1024;
+
 #[derive(AsnType, Encode, Decode, Debug)]
 #[rasn(choice)]
 pub enum DatabaseName {
@@ -206,8 +211,7 @@ pub struct SearchResponse {
 pub struct PresentRequest {
     #[rasn(tag(context, 2))]
     pub reference_id: Option<OctetString>,
-    #[rasn(tag(context, 31))]
-    pub result_set_id: Utf8String,
+    pub result_set_id: ResultSetId,
     #[rasn(tag(context, 30))]
     pub result_set_start_point: Integer,
     #[rasn(tag(context, 29))]
@@ -352,7 +356,32 @@ pub enum DeleteFunction {
     All = 1,
 }
 
-pub type ResultSetId = Utf8String;
+/// `ResultSetId ::= [31] IMPLICIT InternationalString`.
+///
+/// Modelled as a tagged newtype because the `[31]` tag must be preserved when
+/// the identifier appears inside a sequence (e.g. `DeleteResultSetRequest`),
+/// which a plain `Utf8String` alias would lose.
+#[derive(Debug, Clone, PartialEq, Eq, AsnType, Encode, Decode)]
+#[rasn(delegate, tag(context, 31))]
+pub struct ResultSetId(pub Utf8String);
+
+impl From<&str> for ResultSetId {
+    fn from(value: &str) -> Self {
+        Self(Utf8String::from(value))
+    }
+}
+
+impl From<String> for ResultSetId {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl std::fmt::Display for ResultSetId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
 
 #[derive(Debug, AsnType, Encode, Decode)]
 #[rasn(tag(context, 27))]
@@ -418,6 +447,7 @@ pub enum AccessControlSecurityChallenge {
 }
 
 #[derive(Debug, AsnType, Encode, Decode)]
+#[rasn(tag(context, 29))]
 pub struct AccessControlResponse {
     #[rasn(tag(context, 2))]
     pub reference_id: Option<OctetString>,
@@ -470,6 +500,7 @@ pub enum PartialResultsAvailable {
 pub type ResourceReport = External;
 
 #[derive(Debug, AsnType, Encode, Decode)]
+#[rasn(tag(context, 31))]
 pub struct ResourceControlResponse {
     #[rasn(tag(context, 2))]
     pub reference_id: Option<OctetString>,
@@ -522,6 +553,7 @@ pub struct ResourceReportRequest {
 pub type ReferenceId = OctetString;
 
 #[derive(Debug, AsnType, Encode, Decode)]
+#[rasn(tag(context, 34))]
 pub struct ResourceReportResponse {
     #[rasn(tag(context, 2))]
     pub reference_id: Option<OctetString>,
@@ -570,6 +602,7 @@ pub struct ScanRequest {
 }
 
 #[derive(Debug, AsnType, Encode, Decode)]
+#[rasn(tag(context, 36))]
 pub struct ScanResponse {
     #[rasn(tag(context, 2))]
     pub reference_id: Option<OctetString>,
@@ -603,6 +636,7 @@ pub enum ScanStatus {
 
 #[derive(Debug, AsnType, Encode, Decode)]
 pub struct ListEntries {
+    #[rasn(tag(context, 1))]
     pub entries: Option<Vec<Entry>>,
     #[rasn(tag(context, 2))]
     pub nonsurrogate_diagnostics: Option<Vec<DiagRec>>,
@@ -612,7 +646,7 @@ pub struct ListEntries {
 #[rasn(choice)]
 pub enum Entry {
     #[rasn(tag(context, 1))]
-    TermInfo(TermInfo),
+    TermInfo(Box<TermInfo>),
     #[rasn(tag(context, 2))]
     SurrogateDiagnostic(DiagRec),
 }
@@ -620,28 +654,30 @@ pub enum Entry {
 #[derive(Debug, AsnType, Encode, Decode)]
 pub struct TermInfo {
     pub term: Term,
-    #[rasn(tag(context, 1))]
+    #[rasn(tag(context, 0))]
     pub display_term: Option<Utf8String>,
     pub suggested_attributes: Option<AttributeList>,
-    #[rasn(tag(context, 2))]
-    pub alternative_term: Option<Vec<AttributesPlusTerm>>,
-    #[rasn(tag(context, 3))]
-    pub global_occurrences: Option<Integer>,
     #[rasn(tag(context, 4))]
+    pub alternative_term: Option<Vec<AttributesPlusTerm>>,
+    #[rasn(tag(context, 2))]
+    pub global_occurrences: Option<Integer>,
+    #[rasn(tag(context, 3))]
     pub by_attributes: Option<OccurrenceByAttributes>,
     #[rasn(tag(context, 201))]
     pub other_term_info: Option<OtherInformation>,
 }
 
+/// `OccurrenceByAttributes ::= SEQUENCE OF SEQUENCE { ... }`.
 #[derive(Debug, AsnType, Encode, Decode)]
-pub struct OccurrenceByAttributes {
-    pub occurrences: Vec<OccurrenceByAttributesElem>,
-}
+#[rasn(delegate)]
+pub struct OccurrenceByAttributes(pub Vec<OccurrenceByAttributesElem>);
 
 #[derive(Debug, AsnType, Encode, Decode)]
 pub struct OccurrenceByAttributesElem {
+    #[rasn(tag(explicit(context, 1)))]
     pub attributes: AttributeList,
     pub occurrences: Option<OccurrencesValue>,
+    pub other_occ_info: Option<OtherInformation>,
 }
 
 #[derive(Debug, AsnType, Encode, Decode)]
@@ -656,6 +692,7 @@ pub enum OccurrencesValue {
 #[derive(Debug, AsnType, Encode, Decode)]
 pub struct OccurrenceByDatabase {
     pub db: DatabaseName,
+    #[rasn(tag(context, 1))]
     pub num: Option<Integer>,
     #[rasn(tag(context, 201))]
     pub other_db_info: Option<OtherInformation>,
@@ -767,6 +804,7 @@ pub enum MissingValueAction {
 }
 
 #[derive(Debug, AsnType, Encode, Decode)]
+#[rasn(tag(context, 44))]
 pub struct SortResponse {
     #[rasn(tag(context, 2))]
     pub reference_id: Option<OctetString>,
@@ -890,6 +928,7 @@ pub enum AllowedFunction {
 }
 
 #[derive(Debug, AsnType, Encode, Decode)]
+#[rasn(tag(context, 47))]
 pub struct ExtendedServicesResponse {
     #[rasn(tag(context, 2))]
     pub reference_id: Option<OctetString>,
@@ -916,6 +955,7 @@ pub enum ExtendedServicesStatus {
 // ============================================================================
 
 #[derive(Debug, AsnType, Encode, Decode)]
+#[rasn(tag(context, 48))]
 pub struct Close {
     #[rasn(tag(context, 2))]
     pub reference_id: Option<OctetString>,
@@ -1027,6 +1067,7 @@ pub enum SortCriterion {
 }
 
 #[derive(Debug, AsnType, Encode, Decode)]
+#[rasn(tag(context, 50))]
 pub struct DuplicateDetectionResponse {
     #[rasn(tag(context, 2))]
     pub reference_id: Option<OctetString>,
@@ -1223,30 +1264,29 @@ pub enum Operator {
 pub enum Operand {
     #[rasn(tag(context, 102))]
     AttributesPlusTerm(AttributesPlusTerm),
-    #[rasn(tag(context, 33))]
-    ResultSet(Utf8String),
+    #[rasn(tag(context, 31))]
+    ResultSet(ResultSetId),
     #[rasn(tag(context, 214))]
     ResultAttr(ResultSetPlusAttributes),
 }
 
 #[derive(Debug, AsnType, Encode, Decode, Clone)]
 pub struct ResultSetPlusAttributes {
-    pub result_set: Utf8String,
+    pub result_set: ResultSetId,
     pub attributes: AttributeList,
 }
 
 #[derive(Debug, AsnType, Encode, Decode, Clone)]
-#[rasn(tag(context, 102))] // ← le plus important !
+#[rasn(tag(context, 102))]
 pub struct AttributesPlusTerm {
-    #[rasn(tag(context, 44))]
-    pub attributes: Vec<AttributeElement>,
+    pub attributes: AttributeList,
     pub term: Term,
 }
 
+/// `AttributeList ::= [44] IMPLICIT SEQUENCE OF AttributeElement`.
 #[derive(Debug, AsnType, Encode, Decode, Clone)]
-pub struct AttributeList {
-    pub elements: Vec<AttributeElement>,
-}
+#[rasn(delegate, tag(context, 44))]
+pub struct AttributeList(pub Vec<AttributeElement>);
 
 #[derive(Debug, AsnType, Encode, Decode, Clone)]
 pub struct AttributeElement {
@@ -1362,8 +1402,8 @@ pub fn make_init_request(auth: Option<&Credentials>) -> Result<InitRequest> {
         reference_id: None,
         protocol_version,
         options,
-        preferred_message_size: 0x04000000i64.into(),
-        exceptional_record_size: 0x04000000i64.into(),
+        preferred_message_size: PREFERRED_MESSAGE_SIZE.into(),
+        exceptional_record_size: PREFERRED_MESSAGE_SIZE.into(),
         id_authentication,
         implementation_id: Some(Utf8String::from("81")),
         implementation_name: Some(Utf8String::from("YAZ")),
@@ -1374,17 +1414,21 @@ pub fn make_init_request(auth: Option<&Credentials>) -> Result<InitRequest> {
 }
 
 /// Builds a Type-1 query (RPN query with BIB-1 attributes).
-pub fn make_type1_query(attribute_type: i64, term: &str) -> Result<Query> {
+///
+/// `use_attribute` is the BIB-1 *Use* attribute value (e.g. 4 = title,
+/// 1003 = author), not the attribute type: it is encoded as an attribute of
+/// type 1 (Use).
+pub fn make_type1_query(use_attribute: i64, term: &str) -> Result<Query> {
     let attr = AttributeElement {
         attribute_set: Some(bib1_attribute_set()?),
-        attribute_type: attribute_type.into(),
-        attribute_value: AttributeValue::Numeric(1.into()),
+        attribute_type: 1.into(), // Use attribute type
+        attribute_value: AttributeValue::Numeric(use_attribute.into()),
     };
 
     let rpn = RpnQuery {
         attribute_set: bib1_attribute_set()?,
         rpn: RpnStructure::Op(Operand::AttributesPlusTerm(AttributesPlusTerm {
-            attributes: vec![attr],
+            attributes: AttributeList(vec![attr]),
 
             term: Term::General(OctetString::from(term.as_bytes().to_vec())),
         })),
@@ -1397,7 +1441,6 @@ pub fn make_type1_query(attribute_type: i64, term: &str) -> Result<Query> {
 pub fn make_search_request(databases: &[String], result_set: &str, query: Query) -> Result<SearchRequest> {
     let database_names = databases
         .iter()
-        .cloned()
         .map(|s| {
             let vs = VisibleString::from_iso646_bytes(s.as_bytes()).map_err(|e| Error::InvalidVisibleString(e.to_string()))?;
             Ok(DatabaseName::General(vs))
@@ -1422,7 +1465,7 @@ pub fn make_search_request(databases: &[String], result_set: &str, query: Query)
 pub fn make_present_request(result_set: &str, start: i64, count: i64) -> Result<PresentRequest> {
     Ok(PresentRequest {
         reference_id: None,
-        result_set_id: Utf8String::from(result_set),
+        result_set_id: ResultSetId::from(result_set),
         result_set_start_point: start.into(),
         number_of_records_requested: count.into(),
         preferred_record_syntax: None,
@@ -1439,7 +1482,7 @@ pub fn make_present_request(result_set: &str, start: i64, count: i64) -> Result<
 pub fn make_present_request_with_syntax(result_set: &str, start: i64, count: i64, syntax: Option<ObjectIdentifier>) -> Result<PresentRequest> {
     Ok(PresentRequest {
         reference_id: None,
-        result_set_id: Utf8String::from(result_set),
+        result_set_id: ResultSetId::from(result_set),
         result_set_start_point: start.into(),
         number_of_records_requested: count.into(),
         preferred_record_syntax: syntax,
@@ -1457,7 +1500,7 @@ pub fn make_delete_result_set_request(result_sets: &[&str]) -> DeleteResultSetRe
     DeleteResultSetRequest {
         reference_id: None,
         delete_function: DeleteFunction::List,
-        result_set_list: Some(result_sets.iter().map(|s| Utf8String::from(*s)).collect()),
+        result_set_list: Some(result_sets.iter().map(|s| ResultSetId::from(*s)).collect()),
         other_info: None,
     }
 }
@@ -1473,10 +1516,12 @@ pub fn make_delete_all_result_sets_request() -> DeleteResultSetRequest {
 }
 
 /// Builds a ScanRequest to browse an index.
-pub fn make_scan_request(databases: &[String], term: &str, attribute_type: i64, step_size: Option<i64>, number_of_terms: i64, preferred_position: Option<i64>) -> Result<ScanRequest> {
+///
+/// `use_attribute` is the BIB-1 *Use* attribute value (e.g. 4 = title,
+/// 1003 = author), not the attribute type.
+pub fn make_scan_request(databases: &[String], term: &str, use_attribute: i64, step_size: Option<i64>, number_of_terms: i64, preferred_position: Option<i64>) -> Result<ScanRequest> {
     let database_names = databases
         .iter()
-        .cloned()
         .map(|s| {
             let vs = VisibleString::from_iso646_bytes(s.as_bytes()).map_err(|e| Error::InvalidVisibleString(e.to_string()))?;
             Ok(DatabaseName::General(vs))
@@ -1485,8 +1530,8 @@ pub fn make_scan_request(databases: &[String], term: &str, attribute_type: i64, 
 
     let attr = AttributeElement {
         attribute_set: Some(bib1_attribute_set()?),
-        attribute_type: attribute_type.into(),
-        attribute_value: AttributeValue::Numeric(1.into()),
+        attribute_type: 1.into(), // Use attribute type
+        attribute_value: AttributeValue::Numeric(use_attribute.into()),
     };
 
     Ok(ScanRequest {
@@ -1494,7 +1539,7 @@ pub fn make_scan_request(databases: &[String], term: &str, attribute_type: i64, 
         database_names,
         attribute_set: Some(bib1_attribute_set()?),
         terms_list_and_start_point: AttributesPlusTerm {
-            attributes: vec![attr],
+            attributes: AttributeList(vec![attr]),
             term: Term::General(OctetString::from(term.as_bytes().to_vec())),
         },
         step_size: step_size.map(|s| s.into()),
@@ -1530,7 +1575,7 @@ pub fn make_close_request(reason: CloseReason, diagnostic_info: Option<&str>) ->
     Close {
         reference_id: None,
         close_reason: reason,
-        diagnostic_information: diagnostic_info.map(|s| Utf8String::from(s)),
+        diagnostic_information: diagnostic_info.map(Utf8String::from),
         resource_report_format: None,
         resource_report: None,
         other_info: None,
@@ -1549,7 +1594,7 @@ pub fn make_extended_services_request(
         reference_id: None,
         function,
         package_type,
-        package_name: package_name.map(|s| Utf8String::from(s)),
+        package_name: package_name.map(Utf8String::from),
         user_id: None,
         retention_time: None,
         permissions: None,

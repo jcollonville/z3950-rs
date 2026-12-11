@@ -19,7 +19,7 @@ Minimal asynchronous ([Tokio](https://tokio.rs)) Z39.50 client with MARC parsing
 
 ```toml
 [dependencies]
-z3950-rs = "0.0.6"
+z3950-rs = "2.0.0"
 ```
 
 For the CLI binary:

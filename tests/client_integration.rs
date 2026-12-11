@@ -1,4 +1,5 @@
 use rasn::types::ObjectIdentifier;
+use std::path::PathBuf;
 use std::process::Command;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -15,17 +16,33 @@ fn get_test_port() -> u16 {
     PORT_COUNTER.fetch_add(1, Ordering::SeqCst)
 }
 
+/// Prepares a scratch directory holding the `dummy-words` fixture.
+///
+/// yaz-ztest's scan handler reads `dummy-words` from its current working
+/// directory, so tests that exercise Scan must run the server there.
+fn prepare_ztest_dir(port: u16) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("z3950-rs-ztest-{port}"));
+    std::fs::create_dir_all(&dir).expect("create ztest scratch dir");
+    // Format expected by yaz-ztest: "TERM:OCCURRENCES" per line.
+    let words = "TEST:10\nTESTING:5\nTITLE:5\nTOPIC:3\n";
+    std::fs::write(dir.join("dummy-words"), words).expect("write dummy-words fixture");
+    dir
+}
+
 /// Start yaz-ztest on a given port
 /// Returns the child process handle
 async fn start_yaz_server(port: u16) -> std::result::Result<std::process::Child, Error> {
     let yaz_server_path = std::env::var("YAZ_SERVER_PATH").unwrap_or_else(|_| "yaz-ztest".to_string());
 
+    let workdir = prepare_ztest_dir(port);
     let mut cmd = Command::new(&yaz_server_path);
     cmd.arg(format!("tcp:localhost:{}", port)).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.current_dir(&workdir);
 
     // Add config file if it exists (optional)
     if std::path::Path::new("testdata/test.xml").exists() {
-        cmd.arg("-f").arg("testdata/test.xml");
+        let config = std::fs::canonicalize("testdata/test.xml").expect("canonicalize testdata/test.xml");
+        cmd.arg("-f").arg(config);
     }
 
     let mut child = cmd
@@ -272,7 +289,16 @@ async fn test_scan() {
 
     // Verify ScanResponse was correctly decoded
     assert!(
-        matches!(response.scan_status, ScanStatus::Success | ScanStatus::PartialBeginning | ScanStatus::PartialEnd | ScanStatus::Failure),
+        matches!(
+            response.scan_status,
+            ScanStatus::Success
+                | ScanStatus::PartialBeginning
+                | ScanStatus::PartialEnd
+                | ScanStatus::PartialBoth
+                | ScanStatus::PartialEmpty
+                | ScanStatus::PartialEstimate
+                | ScanStatus::Failure
+        ),
         "Scan should have a valid status"
     );
     assert!(response.number_of_entries_returned >= 0.into(), "Number of entries should be non-negative");

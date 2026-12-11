@@ -1,5 +1,5 @@
 use crate::error::{Error, Result};
-use crate::pdu::{AttributeElement, AttributeValue, AttributesPlusTerm, Operand, Operator, Query, RpnQuery, RpnRpnOperator, RpnStructure, Term};
+use crate::pdu::{AttributeElement, AttributeList, AttributeValue, AttributesPlusTerm, Operand, Operator, Query, RpnQuery, RpnRpnOperator, RpnStructure, Term};
 use rasn::types::OctetString;
 
 /// Query language representation
@@ -127,25 +127,27 @@ impl CqlParser {
         let index = self.parse_identifier()?;
         self.skip_whitespace();
 
-        // Parse relation (default to "=" if not specified)
-        let relation = if self.peek() == Some('=') {
-            self.consume_char('=')?;
-            "=".to_string()
-        } else if self.peek_str(2).as_deref() == Some(">=") {
+        // Parse relation (default to "=" if not specified).
+        // Two-character operators must be tested before their single-character
+        // prefixes, otherwise e.g. "<>" would be consumed as "<" followed by ">".
+        let relation = if self.peek_str(2).as_deref() == Some(">=") {
             self.consume_str(">=");
             ">=".to_string()
         } else if self.peek_str(2).as_deref() == Some("<=") {
             self.consume_str("<=");
             "<=".to_string()
+        } else if self.peek_str(2).as_deref() == Some("<>") {
+            self.consume_str("<>");
+            "<>".to_string()
+        } else if self.peek() == Some('=') {
+            self.consume_char('=')?;
+            "=".to_string()
         } else if self.peek() == Some('>') {
             self.consume_char('>')?;
             ">".to_string()
         } else if self.peek() == Some('<') {
             self.consume_char('<')?;
             "<".to_string()
-        } else if self.peek_str(2).as_deref() == Some("<>") {
-            self.consume_str("<>");
-            "<>".to_string()
         } else {
             return Err(Error::Protocol(format!("Expected relation operator at position {}", self.pos)));
         };
@@ -305,14 +307,7 @@ fn map_index_to_use_attribute_value(index: &str) -> i64 {
         "dc.contributor" | "contributor" => 1004, // Contributor
         "dc.source" | "source" => 1015,           // Source
         // Numeric index (e.g., "1", "2", "3")
-        _ => {
-            if let Ok(num) = index.parse::<i64>() {
-                num
-            } else {
-                // Default to "any" attribute (1016)
-                1016
-            }
-        }
+        _ => index.parse::<i64>().unwrap_or(1016), // default to "any" (1016)
     }
 }
 
@@ -345,53 +340,45 @@ fn cql_node_to_rpn(node: CqlNode) -> Result<RpnStructure> {
             let use_value = map_index_to_use_attribute_value(&index);
             let relation_value = map_relation_to_bib1_relation(&relation);
 
-            let mut attributes = Vec::new();
-
-            // Use attribute (Type 1) - REQUIRED
-            // Note: attribute_set is specified at RpnQuery level, not in each AttributeElement
-            attributes.push(AttributeElement {
-                attribute_set: None,      // attribute_set is at RpnQuery level
-                attribute_type: 1.into(), // Use attribute type
-                attribute_value: AttributeValue::Numeric(use_value.into()),
-            });
-
-            // Relation attribute (Type 2) - REQUIRED
-            attributes.push(AttributeElement {
-                attribute_set: None,      // attribute_set is at RpnQuery level
-                attribute_type: 2.into(), // Relation attribute type
-                attribute_value: AttributeValue::Numeric(relation_value.into()),
-            });
-
-            // Position attribute (Type 3) - default to "any" (3)
-            attributes.push(AttributeElement {
-                attribute_set: None,
-                attribute_type: 3.into(),                           // Position attribute type
-                attribute_value: AttributeValue::Numeric(3.into()), // any position
-            });
-
-            // Structure attribute (Type 4) - default to "word" (2)
-            attributes.push(AttributeElement {
-                attribute_set: None,
-                attribute_type: 4.into(),                           // Structure attribute type
-                attribute_value: AttributeValue::Numeric(2.into()), // word
-            });
-
-            // Truncation attribute (Type 5) - default to "right truncation" (100)
-            // For exact match (=), use "no truncation" (100) or "right truncation" (100)
-            // For other relations, use right truncation (100)
-            let truncation_value = if relation == "=" {
-                100 // right truncation (or could be 0 for no truncation, but 100 is more common)
-            } else {
-                100 // right truncation
-            };
-            attributes.push(AttributeElement {
-                attribute_set: None,
-                attribute_type: 5.into(), // Truncation attribute type
-                attribute_value: AttributeValue::Numeric(truncation_value.into()),
-            });
+            // BIB-1 attributes. attribute_set is specified at RpnQuery level,
+            // not in each AttributeElement.
+            let attributes = vec![
+                // Use attribute (Type 1) - REQUIRED
+                AttributeElement {
+                    attribute_set: None,
+                    attribute_type: 1.into(), // Use attribute type
+                    attribute_value: AttributeValue::Numeric(use_value.into()),
+                },
+                // Relation attribute (Type 2) - REQUIRED
+                AttributeElement {
+                    attribute_set: None,
+                    attribute_type: 2.into(), // Relation attribute type
+                    attribute_value: AttributeValue::Numeric(relation_value.into()),
+                },
+                // Position attribute (Type 3) - default to "any" (3)
+                AttributeElement {
+                    attribute_set: None,
+                    attribute_type: 3.into(),                           // Position attribute type
+                    attribute_value: AttributeValue::Numeric(3.into()), // any position
+                },
+                // Structure attribute (Type 4) - default to "word" (2)
+                AttributeElement {
+                    attribute_set: None,
+                    attribute_type: 4.into(),                           // Structure attribute type
+                    attribute_value: AttributeValue::Numeric(2.into()), // word
+                },
+                // Truncation attribute (Type 5). In BIB-1, 1 = right truncation and
+                // 100 = do not truncate. CQL does not express truncation, so default
+                // to right truncation.
+                AttributeElement {
+                    attribute_set: None,
+                    attribute_type: 5.into(), // Truncation attribute type
+                    attribute_value: AttributeValue::Numeric(1.into()),
+                },
+            ];
 
             Ok(RpnStructure::Op(Operand::AttributesPlusTerm(AttributesPlusTerm {
-                attributes,
+                attributes: AttributeList(attributes),
                 term: Term::General(OctetString::from(value.as_bytes().to_vec())),
             })))
         }
@@ -427,7 +414,7 @@ fn cql_node_to_rpn(node: CqlNode) -> Result<RpnStructure> {
                     // For now, we'll create a structure that represents NOT by using AND NOT
                     // with a universal term (any field, any value)
                     let universal_term = RpnStructure::Op(Operand::AttributesPlusTerm(AttributesPlusTerm {
-                        attributes: vec![
+                        attributes: AttributeList(vec![
                             AttributeElement {
                                 attribute_set: None,
                                 attribute_type: 1.into(), // Use: any (1016)
@@ -438,7 +425,7 @@ fn cql_node_to_rpn(node: CqlNode) -> Result<RpnStructure> {
                                 attribute_type: 2.into(), // Relation: equal (3)
                                 attribute_value: AttributeValue::Numeric(3.into()),
                             },
-                        ],
+                        ]),
                         term: Term::General(OctetString::from(b"*".as_slice())),
                     }));
 
@@ -454,27 +441,25 @@ fn cql_node_to_rpn(node: CqlNode) -> Result<RpnStructure> {
     }
 }
 
-impl From<QueryLanguage> for Query {
-    fn from(query_language: QueryLanguage) -> Self {
-        match query_language {
-            QueryLanguage::CQL(query) => {
-                // Try to parse and convert CQL to Query
-                // If parsing fails, create a Type1 query with the raw CQL string as term
-                match parse_cql_to_query(&query) {
-                    Ok(q) => q,
-                    Err(_) => {
-                        // Fallback: create a Type1 query with the raw CQL string as term
-                        let rpn_query = RpnQuery {
-                            attribute_set: crate::pdu::bib1_attribute_set().unwrap(),
-                            rpn: RpnStructure::Op(Operand::AttributesPlusTerm(AttributesPlusTerm {
-                                attributes: vec![], // No explicit attributes
-                                term: Term::General(OctetString::from(query.as_bytes().to_vec())),
-                            })),
-                        };
-                        Query::Type1(rpn_query)
-                    }
-                }
-            }
+/// Fallible conversion into a Z39.50 [`Query`].
+///
+/// Unlike a plain `From`/`Into` conversion, this surfaces parse errors (for
+/// example an invalid CQL expression) instead of silently falling back to a
+/// malformed query that the server would reject or misinterpret.
+pub trait IntoQuery {
+    fn into_query(self) -> Result<Query>;
+}
+
+impl IntoQuery for Query {
+    fn into_query(self) -> Result<Query> {
+        Ok(self)
+    }
+}
+
+impl IntoQuery for QueryLanguage {
+    fn into_query(self) -> Result<Query> {
+        match self {
+            QueryLanguage::CQL(query) => parse_cql_to_query(&query),
         }
     }
 }

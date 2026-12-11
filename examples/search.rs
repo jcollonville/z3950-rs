@@ -17,41 +17,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
-            "--host" => {
-                if i + 1 < args.len() {
-                    host = args[i + 1].clone();
-                    i += 1;
-                }
+            "--host" if i + 1 < args.len() => {
+                host = args[i + 1].clone();
+                i += 1;
             }
-            "--port" => {
-                if i + 1 < args.len() {
-                    port = args[i + 1].parse().map_err(|e| format!("invalid --port value '{}': {e}", args[i + 1]))?;
-                    i += 1;
-                }
+            "--port" if i + 1 < args.len() => {
+                port = args[i + 1].parse().map_err(|e| format!("invalid --port value '{}': {e}", args[i + 1]))?;
+                i += 1;
             }
-            "--db" => {
-                if i + 1 < args.len() {
-                    db = args[i + 1].clone();
-                    i += 1;
-                }
+            "--db" if i + 1 < args.len() => {
+                db = args[i + 1].clone();
+                i += 1;
             }
-            "--query" => {
-                if i + 1 < args.len() {
-                    query = args[i + 1].clone();
-                    i += 1;
-                }
+            "--query" if i + 1 < args.len() => {
+                query = args[i + 1].clone();
+                i += 1;
             }
-            "--user" => {
-                if i + 1 < args.len() {
-                    user = Some(args[i + 1].clone());
-                    i += 1;
-                }
+            "--user" if i + 1 < args.len() => {
+                user = Some(args[i + 1].clone());
+                i += 1;
             }
-            "--password" => {
-                if i + 1 < args.len() {
-                    password = Some(args[i + 1].clone());
-                    i += 1;
-                }
+            "--password" if i + 1 < args.len() => {
+                password = Some(args[i + 1].clone());
+                i += 1;
             }
             _ => {}
         }
@@ -70,7 +58,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let count: i64 = result_count.try_into().map_err(|_| "result_count too large for i64")?;
     let records = client.present_marc(1, count).await?;
     for (idx, r) in records.iter().enumerate() {
-        println!("{:?}", r);
+        println!("#{}: {:?}", idx + 1, r);
     }
 
     Ok(())
