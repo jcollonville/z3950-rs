@@ -305,9 +305,9 @@ checksum = "5e5032e24019045c762d3c0f28f5b6b8bbf38563a65908389bf7978758920897"
 
 [[package]]
 name = "marc-rs"
-version = "1.2.0"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "505e817c58a55209c69f1ac87be1f5438530b8f6f3c20c388bd7dd1ef086e6e7"
+checksum = "38782ac1f7335a8686d22066199a36731197e5318dfcf0d3b9ecd74b42d93800"
 dependencies = [
  "clap",
  "encoding_rs",
@@ -323,9 +323,9 @@ dependencies = [
 
 [[package]]
 name = "marc-rs-derive"
-version = "1.0.2"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4936185fb978622fad7e969647148e0e97130396e8475855754557bdb003912b"
+checksum = "1dd4f037d60ba2de2202edf4ba1b9a0eb52a8a72884cee6acfb2404353eaacea"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1132,7 +1132,7 @@ checksum = "cd223bc94c615fc02bf2f4bbc22a4a9bfe489c2add3ec10b1038df3aca44cac7"
 
 [[package]]
 name = "z3950-rs"
-version = "2.0.1"
+version = "2.1.0"
 dependencies = [
  "bytes",
  "clap",
